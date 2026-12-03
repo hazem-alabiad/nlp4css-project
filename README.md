@@ -32,7 +32,7 @@ snippets (~1 h for 6 months). Output: `data/cnn_archive/transcripts/<broadcast_i
 uv run collect-cnn-transcripts --start 2026-06-01 --end 2026-06-30
 ```
 
-Or from Python: `from nlp4css_project.collect_cnn_transcripts import collect; collect(start=..., end=...)`.
+Or from Python: `from nlp4css_project.collect_cnn_com_transcripts import collect; collect(start=..., end=...)`.
 
 Speaker-turn transcripts of CNN's ~30 transcribed shows from transcripts.cnn.com (~2–3 min
 for 6 months). Output: `data/cnn_com/transcripts/<date>_<show>_<segment>.json`.
@@ -45,3 +45,9 @@ uv run collect-frames --keywords kalshi "the odds" --interval 30
 
 Archive thumbnails every `--interval` seconds around caption minutes mentioning a keyword
 (default: "kalshi", "prediction market"). Output: `data/cnn_archive/frames/` plus `index.csv`.
+
+## Data
+
+- `data/cnn_com/transcripts/` — 13,853 JSON files, 2025-12-03 to 2026-12-03 (366 days, continuous)
+- `data/cnn_archive/transcripts/` — 900 JSONL files across 40 days (2025-12-02 to 2026-11-04; Kalshi partnership/mentions start 2025-12-02)
+- `data/cnn_archive/frames/` — 1,816 JPG thumbnails across 65 broadcasts, indexed in `index.csv`

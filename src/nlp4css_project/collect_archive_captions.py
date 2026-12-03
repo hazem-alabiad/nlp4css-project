@@ -44,7 +44,7 @@ CHECKPOINT = "_checkpoint.json"
 _local = threading.local()
 
 
-def get(url, **params):
+def fetch_with_retries(url, **params):
     """GET with a per-thread keep-alive session; backs off on rate limits and server errors."""
     if not hasattr(_local, "session"):
         _local.session = requests.Session()
@@ -67,7 +67,7 @@ def list_broadcasts(start, end):
     """Identifiers of CNNW broadcasts aired between start and end (inclusive, UTC)."""
     ids, month = [], start.replace(day=1)
     while month <= end:
-        result = get(f"{BASE}/advancedsearch.php", q=f"identifier:CNNW_{month:%Y%m}*",
+        result = fetch_with_retries(f"{BASE}/advancedsearch.php", q=f"identifier:CNNW_{month:%Y%m}*",
                      **{"fl[]": "identifier"}, rows=10000, output="json").json()["response"]
         if len(result["docs"]) < result["numFound"]:
             raise ValueError(f"Search for {month:%Y-%m} returned a partial list")
@@ -79,7 +79,7 @@ def list_broadcasts(start, end):
     return sorted(ids)
 
 
-def parse(page):
+def parse_caption_snippets(page):
     minutes, seen = [], set()
     for start, end, text in SNIPPET.findall(page):
         text = " ".join(html.unescape(TAG.sub(" ", text)).split())
@@ -89,8 +89,8 @@ def parse(page):
     return sorted(minutes, key=lambda m: m["start"])
 
 
-def save(identifier, directory):
-    minutes = parse(get(f"{BASE}/details/{identifier}").text)
+def save_broadcast_transcript(identifier, directory):
+    minutes = parse_caption_snippets(fetch_with_retries(f"{BASE}/details/{identifier}").text)
     if not minutes:
         return 0
     write_atomic(directory / f"{identifier}.jsonl",
@@ -155,7 +155,7 @@ def main():
     saved, empty, failed = 0, [], []
     with ThreadPoolExecutor(args.workers) as pool, tqdm(total=total, unit="show") as bar:
         for day in days:
-            jobs = {pool.submit(save, i, out): i for i in by_day[day]}
+            jobs = {pool.submit(save_broadcast_transcript, i, out): i for i in by_day[day]}
             day_failed = False
             for job in as_completed(jobs):
                 try:

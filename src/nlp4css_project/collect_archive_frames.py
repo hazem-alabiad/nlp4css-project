@@ -1,6 +1,6 @@
 """Download TV News Archive screenshots around caption mentions of Kalshi.
 
-Searches the saved transcripts (see collect_transcripts) for keywords, then downloads
+Searches the saved transcripts (see collect_archive_captions) for keywords, then downloads
 one of the archive's public thumbnails every 30 s (--interval) during each matching
 minute, ±30 s:
 
@@ -25,14 +25,14 @@ from pathlib import Path
 
 from tqdm import tqdm
 
-from nlp4css_project.collect_transcripts import BASE, get
-from nlp4css_project.collect_transcripts import OUTPUT as TRANSCRIPTS
+from nlp4css_project.collect_archive_captions import BASE, fetch_with_retries
+from nlp4css_project.collect_archive_captions import OUTPUT as TRANSCRIPTS
 
 OUTPUT = TRANSCRIPTS.parent / "frames"
 MARGIN = 30  # seconds of context before and after a matching minute
 
 
-def matches(path, keywords):
+def find_keyword_minutes(path, keywords):
     """(minute_start, minute_end, keyword) for each transcript minute naming a keyword."""
     found = []
     for line in path.read_text().splitlines():
@@ -44,18 +44,18 @@ def matches(path, keywords):
     return found
 
 
-def thumbnails(identifier):
+def list_broadcast_thumbnails(identifier):
     """{seconds: file name} for the broadcast's public thumbnails."""
-    files = get(f"{BASE}/metadata/{identifier}").json().get("files", [])
+    files = fetch_with_retries(f"{BASE}/metadata/{identifier}").json().get("files", [])
     return {int(m.group(1)): f["name"] for f in files if f.get("format") == "Thumbnail"
             and (m := re.search(r"_(\d+)\.jpg$", f["name"]))}
 
 
-def download(identifier, name, target):
+def download_frame(identifier, name, target):
     if not target.is_file():
         target.parent.mkdir(parents=True, exist_ok=True)
         partial = target.with_name(target.name + ".part")
-        partial.write_bytes(get(f"{BASE}/download/{identifier}/{name}").content)
+        partial.write_bytes(fetch_with_retries(f"{BASE}/download/{identifier}/{name}").content)
         partial.replace(target)
 
 
@@ -71,12 +71,12 @@ def main():
     args = parser.parse_args()
     keywords = [k.lower() for k in args.keywords]
 
-    hits = {p.stem: m for p in sorted(TRANSCRIPTS.glob("*.jsonl")) if (m := matches(p, keywords))}
+    hits = {p.stem: m for p in sorted(TRANSCRIPTS.glob("*.jsonl")) if (m := find_keyword_minutes(p, keywords))}
     print(f"{sum(map(len, hits.values()))} matching minutes in {len(hits)} broadcasts", flush=True)
 
     rows, jobs = [], []
     with ThreadPoolExecutor(args.workers) as pool:
-        listed = {pool.submit(thumbnails, i): i for i in hits}
+        listed = {pool.submit(list_broadcast_thumbnails, i): i for i in hits}
         for job in tqdm(as_completed(listed), total=len(listed), desc="Listing", unit="show"):
             identifier = listed[job]
             try:
@@ -99,7 +99,7 @@ def main():
                 jobs.append((identifier, thumbs[second], target))
 
         failed = 0
-        futures = [pool.submit(download, *j) for j in jobs]
+        futures = [pool.submit(download_frame, *j) for j in jobs]
         for job in tqdm(as_completed(futures), total=len(futures), desc="Frames", unit="img"):
             try:
                 job.result()
