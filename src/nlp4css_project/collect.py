@@ -25,7 +25,7 @@ import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import requests
@@ -197,8 +197,8 @@ def write_index(by_key, frames_dir):
 def main():
     today = datetime.now(UTC).date()
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--start", type=datetime.fromisoformat, default=today - timedelta(days=183))
-    parser.add_argument("--end", type=datetime.fromisoformat, default=today)
+    parser.add_argument("--start", type=date.fromisoformat, default=today - timedelta(days=183))
+    parser.add_argument("--end", type=date.fromisoformat, default=today)
     parser.add_argument("--workers", type=int, default=4, help="Parallel broadcasts (default: 4)")
     parser.add_argument("--captions-dir", type=Path, default=DATA_DIR / "transcripts")
     parser.add_argument("--frames-dir", type=Path, default=DATA_DIR / "frames")
@@ -207,22 +207,24 @@ def main():
     parser.add_argument("--no-frames", action="store_true", help="Only download captions")
     args = parser.parse_args()
 
-    start = args.start.date() if isinstance(args.start, datetime) else args.start
-    end = args.end.date() if isinstance(args.end, datetime) else args.end
+    start, end = args.start, args.end
     if start > end:
         parser.error("--start must not be after --end")
 
     args.captions_dir.mkdir(parents=True, exist_ok=True)
+    if not args.no_frames:
+        args.frames_dir.mkdir(parents=True, exist_ok=True)
     for leftover in list(args.captions_dir.glob("*.part")) + list(args.frames_dir.glob("*/*.part")):
         leftover.unlink()
 
+    print(f"Listing broadcasts {start} .. {end}...", flush=True)
     ids = list_broadcasts(start, end)
     todo = [
         i for i in ids
         if not (args.captions_dir / f"{i}.jsonl").is_file()
         or (not args.no_frames and not (args.frames_dir / i).is_dir())
     ]
-    print(f"{len(ids)} broadcasts ({start} .. {end}); {len(ids) - len(todo)} already on disk, fetching {len(todo)}")
+    print(f"{len(ids)} broadcasts ({start} .. {end}); {len(ids) - len(todo)} already on disk, fetching {len(todo)}", flush=True)
 
     keywords = [k.lower() for k in args.keywords]
     by_key = load_index(args.frames_dir) if not args.no_frames else {}
