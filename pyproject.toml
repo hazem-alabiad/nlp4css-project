@@ -15,7 +15,6 @@ dependencies = [
 [project.scripts]
 collect-transcripts = "nlp4css_project.collect_archive_captions:main"
 collect-frames = "nlp4css_project.collect_archive_frames:main"
-collect-cnn-transcripts = "nlp4css_project.collect_cnn_com_transcripts:main"
 
 [build-system]
 requires = ["uv_build>=0.13.1,<0.14.0"]
