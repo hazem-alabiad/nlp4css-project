@@ -128,6 +128,13 @@ def main():
     # a few workers keep that pipe full, more only queue up and risk timeouts.
     parser.add_argument("--workers", type=int, default=4, help="Parallel downloads (default: 4)")
     parser.add_argument("--output", type=Path, default=OUTPUT)
+    parser.add_argument("--with-frames", action="store_true",
+                        help="Also download matching frames in parallel as captions finish")
+    parser.add_argument("--keywords", nargs="+", default=["kalshi", "prediction market"],
+                        help="Caption keywords for --with-frames (default: kalshi, prediction market)")
+    parser.add_argument("--interval", type=int, default=30,
+                        help="Seconds between saved frames for --with-frames (default: 30)")
+    parser.add_argument("--frames-output", type=Path, default=OUTPUT.parent / "frames")
     args = parser.parse_args()
     if args.start > args.end:
         parser.error("--start must not be after --end")
@@ -153,25 +160,60 @@ def main():
           f"fetching {total} on {len(days)} days", flush=True)
 
     saved, empty, failed = 0, [], []
-    with ThreadPoolExecutor(args.workers) as pool, tqdm(total=total, unit="show") as bar:
-        for day in days:
-            jobs = {pool.submit(save_broadcast_transcript, i, out): i for i in by_day[day]}
-            day_failed = False
-            for job in as_completed(jobs):
-                try:
-                    if job.result():
-                        saved += 1
-                    else:
-                        empty.append(jobs[job])
-                except Exception as exc:
-                    failed.append((jobs[job], exc))
-                    day_failed = True
-                bar.update()
-                bar.set_postfix(day=day, saved=saved, empty=len(empty), failed=len(failed),
-                                refresh=False)
-            if not day_failed:  # a day with failures stays unchecked and is retried next run
-                done.add(day)
-                save_checkpoint(out, done)
+    frame_futures = []
+    frames_pool = ThreadPoolExecutor(4) if args.with_frames else None
+    if args.with_frames:
+        from nlp4css_project.collect_archive_frames import (
+            collect_broadcast_frames,
+            find_keyword_minutes,
+            load_index,
+            write_index,
+        )
+        keywords = [k.lower() for k in args.keywords]
+
+    try:
+        with ThreadPoolExecutor(args.workers) as pool, tqdm(total=total, unit="show") as bar:
+            for day in days:
+                jobs = {pool.submit(save_broadcast_transcript, i, out): i for i in by_day[day]}
+                day_failed = False
+                for job in as_completed(jobs):
+                    identifier = jobs[job]
+                    try:
+                        if job.result():
+                            saved += 1
+                            if frames_pool is not None:
+                                hits = find_keyword_minutes(out / f"{identifier}.jsonl", keywords)
+                                if hits:
+                                    frame_futures.append(frames_pool.submit(
+                                        collect_broadcast_frames,
+                                        identifier, hits, args.interval, args.frames_output,
+                                    ))
+                        else:
+                            empty.append(identifier)
+                    except Exception as exc:
+                        failed.append((identifier, exc))
+                        day_failed = True
+                    bar.update()
+                    bar.set_postfix(day=day, saved=saved, empty=len(empty), failed=len(failed),
+                                    refresh=False)
+                if not day_failed:  # a day with failures stays unchecked and is retried next run
+                    done.add(day)
+                    save_checkpoint(out, done)
+
+        if frames_pool is not None and frame_futures:
+            by_key = {(r[0], int(r[1])): r for r in load_index(args.frames_output)}
+            frame_failed = 0
+            for fut in tqdm(as_completed(frame_futures), total=len(frame_futures),
+                            desc="Frames", unit="show"):
+                rows, n_fail = fut.result()
+                frame_failed += n_fail
+                for r in rows:
+                    by_key[(r[0], int(r[1]))] = r
+            write_index(list(by_key.values()), args.frames_output)
+            print(f"Frames: {len(by_key)} indexed in {args.frames_output} | failed {frame_failed}")
+    finally:
+        if frames_pool is not None:
+            frames_pool.shutdown(wait=True)
 
     print(f"Saved {saved} | no transcript on page {len(empty)} | failed {len(failed)}")
     for identifier, exc in failed:

@@ -59,6 +59,61 @@ def download_frame(identifier, name, target):
         partial.replace(target)
 
 
+def select_broadcast_frames(identifier, thumbs, minute_hits, interval, output):
+    """Return [(row, thumb_name, target_path)] thinned to one frame per interval."""
+    candidates = {}
+    for start, end, keyword in minute_hits:
+        for second in thumbs:
+            if start - MARGIN <= second < end + MARGIN:
+                candidates.setdefault(second, (start, keyword))
+    chosen, last = {}, None
+    for second in sorted(candidates):  # thin to one frame per interval
+        if last is None or second - last >= interval:
+            chosen[second], last = candidates[second], second
+    items = []
+    for second, (start, keyword) in chosen.items():
+        target = output / identifier / f"{second:06d}.jpg"
+        row = [identifier, second, start, keyword, str(target.relative_to(output))]
+        items.append((row, thumbs[second], target))
+    return items
+
+
+def collect_broadcast_frames(identifier, minute_hits, interval=30, output=OUTPUT):
+    """Download matching frames for a single broadcast; returns (rows, failed_count)."""
+    thumbs = list_broadcast_thumbnails(identifier)
+    items = select_broadcast_frames(identifier, thumbs, minute_hits, interval, output)
+    failed = 0
+    for _, thumb_name, target in items:
+        try:
+            download_frame(identifier, thumb_name, target)
+        except Exception as exc:
+            failed += 1
+            print(f"Download failed ({identifier}/{thumb_name}): {exc}")
+    return [row for row, _, _ in items], failed
+
+
+def write_index(rows, output):
+    """Write frames/index.csv atomically, sorted by broadcast_id and seconds."""
+    output.mkdir(parents=True, exist_ok=True)
+    sorted_rows = sorted(rows, key=lambda r: (r[0], int(r[1])))
+    lines = [["broadcast_id", "seconds", "minute_start", "keyword", "file"], *sorted_rows]
+    tmp = output / "index.csv.tmp"
+    with tmp.open("w", newline="") as stream:
+        csv.writer(stream).writerows(lines)
+    tmp.replace(output / "index.csv")
+
+
+def load_index(output):
+    """Load existing rows from frames/index.csv if present."""
+    path = output / "index.csv"
+    if not path.is_file():
+        return []
+    with path.open(newline="") as stream:
+        reader = csv.reader(stream)
+        next(reader, None)  # skip header
+        return [[r[0], int(r[1]), int(r[2]), r[3], r[4]] for r in reader if len(r) >= 5]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -84,19 +139,11 @@ def main():
             except Exception as exc:
                 print(f"Could not list {identifier}: {exc}")
                 continue
-            candidates = {}
-            for start, end, keyword in hits[identifier]:
-                for second in thumbs:
-                    if start - MARGIN <= second < end + MARGIN:
-                        candidates.setdefault(second, (start, keyword))
-            chosen, last = {}, None
-            for second in sorted(candidates):  # thin to one frame per interval
-                if last is None or second - last >= args.interval:
-                    chosen[second], last = candidates[second], second
-            for second, (start, keyword) in chosen.items():
-                target = args.output / identifier / f"{second:06d}.jpg"
-                rows.append([identifier, second, start, keyword, target.relative_to(args.output)])
-                jobs.append((identifier, thumbs[second], target))
+            for row, thumb_name, target in select_broadcast_frames(
+                identifier, thumbs, hits[identifier], args.interval, args.output
+            ):
+                rows.append(row)
+                jobs.append((identifier, thumb_name, target))
 
         failed = 0
         futures = [pool.submit(download_frame, *j) for j in jobs]
@@ -107,11 +154,7 @@ def main():
                 failed += 1
                 print(f"Download failed: {exc}")
 
-    args.output.mkdir(parents=True, exist_ok=True)
-    lines = [["broadcast_id", "seconds", "minute_start", "keyword", "file"], *rows]
-    with (args.output / "index.csv.tmp").open("w", newline="") as stream:
-        csv.writer(stream).writerows(lines)
-    (args.output / "index.csv.tmp").replace(args.output / "index.csv")
+    write_index(rows, args.output)
     print(f"{len(rows) - failed} frames in {args.output} | failed {failed}"
           + (" (re-run to retry)" if failed else ""))
 
