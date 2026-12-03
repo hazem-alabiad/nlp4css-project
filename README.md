@@ -1,6 +1,6 @@
 # nlp4css-project
 
-Collects CNN transcripts and screenshots.
+Collects CNNW captions and matching screenshots from the Internet Archive TV News Archive.
 
 ## Setup
 
@@ -8,32 +8,16 @@ Collects CNN transcripts and screenshots.
 uv sync
 ```
 
-The collector defaults to the last 6 months, takes `--start`/`--end`
-(YYYY-MM-DD), and resumes from a per-day checkpoint if re-run.
-
-## Internet Archive captions
+## Collect captions + frames
 
 ```sh
-uv run collect-transcripts --start 2026-06-01 --end 2026-06-30
+uv run collect --start 2023-12-03 --end 2026-12-03
 ```
 
-CNNW closed captions from each broadcast's public TV News Archive page, in one-minute
-snippets (~1 h for 6 months). Output: `data/cnn_archive/transcripts/<broadcast_id>.jsonl`:
+Defaults to the last 6 months (`--start`/`--end` in `YYYY-MM-DD`). Resumes automatically by skipping broadcasts already saved on disk.
 
-```json
-{"id": "CNNW_20261110_120000_CNN_News_Central", "start": 0, "end": 60, "text": "..."}
-```
-
-`start`/`end` are seconds into the broadcast; text is lowercase, `>>` marks a speaker change.
-
-## Screenshots
-
-```sh
-uv run collect-frames --keywords kalshi "the odds" --interval 30
-```
-
-Archive thumbnails every `--interval` seconds around caption minutes mentioning a keyword
-(default: "kalshi", "prediction market"). Output: `data/cnn_archive/frames/` plus `index.csv`.
+- **Captions:** `data/cnn_archive/transcripts/<broadcast_id>.jsonl` (`{"id", "start", "end", "text"}`, 1-minute snippets, lowercase, `>>` marks speaker changes).
+- **Frames:** for any minute matching `--keywords` (default: `"kalshi"`, `"prediction market"`), saves thumbnails (±30 s, every `--interval` 30 s) to `data/cnn_archive/frames/<broadcast_id>/<seconds>.jpg` and updates `index.csv`. Pass `--no-frames` to skip frames.
 
 ## Data
 
