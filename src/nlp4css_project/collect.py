@@ -24,7 +24,10 @@ import re
 import threading
 import time
 import zipfile
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from bisect import bisect_left, bisect_right
+from collections.abc import Mapping
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextlib import nullcontext
 from datetime import UTC, date, datetime, timedelta
 from functools import lru_cache
 from pathlib import Path
@@ -41,19 +44,26 @@ RETRY_CODES = {429, 500, 502, 503, 504}
 MARGIN = 30  # seconds of context before and after a matching minute
 INDEX_FIELDS = ["broadcast_id", "seconds", "minute_start", "keyword", "file", "minute_end"]
 
-SNIPPET_RE = re.compile(r'href="/start/(\d+)/end/(\d+)".*?class="snipin[^"]*"[^>]*>(.*?)</div>', re.S)
+SNIPPET_RE = re.compile(r'href="/start/(\d+)/end/(\d+)".*?class="snipin[^"]*"[^>]*>(.*?)</div>', re.DOTALL)
 TAG_RE = re.compile(r"<[^>]+>")
 THUMB_RE = re.compile(r"_(\d+)\.jpg$")
 
 _local = threading.local()
 
 
-def fetch_with_retries(url, *, stream=False, **params):
+def fetch_with_retries(
+    url: str,
+    *,
+    stream: bool = False,
+    params: Mapping[str, str | int] | None = None,
+):
     """GET with a per-thread keep-alive session; backs off on rate limits and server errors."""
     if not hasattr(_local, "session"):
         _local.session = requests.Session()
         _local.session.headers.update(HEADERS)
-    for attempt in range(6):
+
+    attempt = 0
+    while True:
         try:
             response = _local.session.get(url, params=params, timeout=60, stream=stream)
             if response.status_code not in RETRY_CODES:
@@ -63,9 +73,10 @@ def fetch_with_retries(url, *, stream=False, **params):
             response.close()
         except (requests.ConnectionError, requests.Timeout):
             wait = ""
-        if attempt == 5:
+        if attempt >= 5:
             raise OSError(f"Gave up after retries: {url}")
         time.sleep(int(wait) if wait.isdigit() else 2**attempt)
+        attempt += 1
 
 
 def write_atomic(path, data):
@@ -83,10 +94,12 @@ def list_broadcasts(start, end):
     while month <= end:
         result = fetch_with_retries(
             f"{BASE}/advancedsearch.php",
-            q=f"identifier:CNNW_{month:%Y%m}*",
-            **{"fl[]": "identifier"},
-            rows=10000,
-            output="json",
+            params={
+                "q": f"identifier:CNNW_{month:%Y%m}*",
+                "fl[]": "identifier",
+                "rows": 10000,
+                "output": "json",
+            },
         ).json()["response"]
         if len(result["docs"]) < result["numFound"]:
             raise ValueError(f"Search for {month:%Y-%m} returned a partial list")
@@ -115,9 +128,24 @@ def read_minutes(path):
         return sorted((json.loads(line) for line in stream if line.strip()), key=lambda m: m["start"])
 
 
-def caption_bounds(minutes, second):
-    for minute in reversed(minutes):
-        if minute["start"] <= second < minute["end"]:
+def caption_bounds(minutes, second, starts=None):
+    """Return the caption interval containing ``second``.
+
+    ``starts`` is supplied by the frame and index paths so repeated lookups use
+    binary search instead of scanning all captions backwards for every frame.
+    The linear fallback keeps this helper useful for callers that only have a
+    caption list.
+    """
+    if starts is None:
+        for minute in reversed(minutes):
+            if minute["start"] <= second < minute["end"]:
+                return minute["start"], minute["end"]
+        return "", ""
+
+    position = bisect_right(starts, second) - 1
+    if position >= 0:
+        minute = minutes[position]
+        if second < minute["end"]:
             return minute["start"], minute["end"]
     return "", ""
 
@@ -126,6 +154,29 @@ def save_thumbnail(path, content):
     if not content.startswith(b"\xff\xd8") or not content.endswith(b"\xff\xd9"):
         raise ValueError("Invalid JPEG")
     write_atomic(path, content)
+
+
+def choose_frames(thumbnail_seconds, minutes, keywords, interval):
+    """Choose frame timestamps and the first matching keyword for each one."""
+    keyword_by_second = {}
+    if keywords:
+        for minute in minutes:
+            keyword = next((key for key in keywords if key in minute["text"].lower()), None)
+            if keyword:
+                first = bisect_left(thumbnail_seconds, minute["start"] - MARGIN)
+                last = bisect_left(thumbnail_seconds, minute["end"] + MARGIN)
+                for second in thumbnail_seconds[first:last]:
+                    keyword_by_second.setdefault(second, keyword)
+        candidate_seconds = sorted(keyword_by_second)
+    else:
+        candidate_seconds = thumbnail_seconds
+
+    chosen, previous = {}, None
+    for second in candidate_seconds:
+        if previous is None or second - previous >= interval:
+            chosen[second] = keyword_by_second.get(second, "")
+            previous = second
+    return chosen
 
 
 def download_thumbnail_bundle(identifier, missing, folder):
@@ -145,33 +196,24 @@ def download_thumbnail_bundle(identifier, missing, folder):
 def collect_broadcast_frames(identifier, minutes, keywords, interval, frames_dir):
     """Download matching thumbnails for one broadcast; returns (rows, failed_count)."""
     metadata = fetch_with_retries(f"{BASE}/metadata/{identifier}").json()
-    files = metadata["files"]
-    thumbs = {
+    thumbnail_names = {
         int(m.group(1)): f["name"]
-        for f in files
+        for f in metadata["files"]
         if f.get("format") == "Thumbnail" and (m := THUMB_RE.search(f["name"]))
     }
-    candidates = dict.fromkeys(thumbs, "") if not keywords else {}
-    if keywords:
-        for minute in minutes:
-            text = minute["text"].lower()
-            keyword = next((k for k in keywords if k in text), None)
-            if keyword:
-                for second in thumbs:
-                    if minute["start"] - MARGIN <= second < minute["end"] + MARGIN:
-                        candidates.setdefault(second, keyword)
-
-    chosen, last = {}, None
-    for second in sorted(candidates):
-        if last is None or second - last >= interval:
-            chosen[second], last = candidates[second], second
+    thumbnail_seconds = sorted(thumbnail_names)
+    chosen = choose_frames(thumbnail_seconds, minutes, keywords, interval)
 
     folder = frames_dir / identifier
-    missing = {s: thumbs[s] for s in chosen if not (folder / f"{s:06d}.jpg").is_file()}
+    missing = {
+        second: thumbnail_names[second]
+        for second in chosen
+        if not (folder / f"{second:06d}.jpg").is_file()
+    }
     if missing:
         folder.mkdir(parents=True, exist_ok=True)
     # Avoid downloading a whole ZIP for a few missing or keyword-selected frames.
-    if len(missing) >= 8 and len(missing) * 2 >= len(thumbs):
+    if len(missing) >= 8 and len(missing) * 2 >= len(thumbnail_names):
         try:
             download_thumbnail_bundle(identifier, missing, folder)
         except (OSError, EOFError, ValueError, zipfile.BadZipFile) as exc:
@@ -182,12 +224,13 @@ def collect_broadcast_frames(identifier, minutes, keywords, interval, frames_dir
     source = canonical
     if re.fullmatch(r"[a-zA-Z0-9.-]+\.archive\.org", server) and directory.endswith(f"/items/{identifier}"):
         source = f"https://{server}{directory}"
+    starts = [minute["start"] for minute in minutes]
     rows, failed = [], 0
     for second, keyword in chosen.items():
         target = folder / f"{second:06d}.jpg"
         if not target.is_file():
             try:
-                name = quote(thumbs[second])
+                name = quote(thumbnail_names[second])
                 try:
                     save_thumbnail(target, fetch_with_retries(f"{source}/{name}").content)
                 except (OSError, ValueError):
@@ -195,11 +238,11 @@ def collect_broadcast_frames(identifier, minutes, keywords, interval, frames_dir
                         raise
                     source = canonical
                     save_thumbnail(target, fetch_with_retries(f"{source}/{name}").content)
-            except Exception as exc:
+            except (OSError, TypeError, ValueError, requests.RequestException) as exc:
                 failed += 1
-                print(f"Frame failed ({identifier}/{thumbs[second]}): {exc}")
+                print(f"Frame failed ({identifier}/{thumbnail_names[second]}): {exc}")
                 continue
-        start, end = caption_bounds(minutes, second)
+        start, end = caption_bounds(minutes, second, starts)
         rows.append([identifier, second, start, keyword, str(target.relative_to(frames_dir)), end])
     return rows, failed
 
@@ -234,7 +277,11 @@ def sync_index(index_path, captions_dir):
     indexed = {}
     if not index_path.exists():
         return indexed
-    minutes_for = lru_cache(maxsize=8)(lambda identifier: read_minutes(captions_dir / f"{identifier}.jsonl"))
+    @lru_cache(maxsize=8)
+    def minutes_for(identifier):
+        minutes = read_minutes(captions_dir / f"{identifier}.jsonl")
+        return minutes, [minute["start"] for minute in minutes]
+
     tmp = index_path.with_suffix(".csv.tmp")
     with index_path.open(newline="") as src, tmp.open("w", newline="") as dst:
         writer = csv.DictWriter(dst, fieldnames=INDEX_FIELDS)
@@ -245,7 +292,8 @@ def sync_index(index_path, captions_dir):
                 continue
             known = indexed.setdefault(identifier, set())
             if second not in known:
-                row["minute_start"], row["minute_end"] = caption_bounds(minutes_for(identifier), second)
+                minutes, starts = minutes_for(identifier)
+                row["minute_start"], row["minute_end"] = caption_bounds(minutes, second, starts)
                 writer.writerow(row)
                 known.add(second)
     tmp.replace(index_path)
@@ -269,6 +317,8 @@ def main():
     start, end = args.start, args.end
     if start > end:
         parser.error("--start must not be after --end")
+    if args.workers < 1:
+        parser.error("--workers must be at least 1")
 
     args.captions_dir.mkdir(parents=True, exist_ok=True)
     if not args.no_frames:
@@ -290,41 +340,75 @@ def main():
     frame_count = sum(map(len, indexed.values()))
     saved = empty = failed = frame_failed = 0
 
-    with ThreadPoolExecutor(args.workers) as pool, tqdm(total=len(todo), unit="show") as bar:
-        jobs = {
-            pool.submit(
-                process_broadcast, i, args.captions_dir, args.frames_dir, keywords, args.interval, not args.no_frames
-            ): i
-            for i in todo
-        }
-        for completed, job in enumerate(as_completed(jobs), 1):
+    with ThreadPoolExecutor(max_workers=args.workers) as pool, tqdm(total=len(todo), unit="show") as bar:
+        jobs = {}
+        todo_iter = iter(todo)
+
+        def submit_next():
             try:
-                status, rows, n_fail = job.result()
-                if status == "saved":
-                    saved += 1
-                elif status == "empty":
-                    empty += 1
-                elif status == "failed":
-                    failed += 1
-                frame_failed += n_fail
-                known = indexed.setdefault(jobs[job], set())
-                additions = [r for r in rows if r[1] not in known]
-                if additions:
-                    with index_path.open("a", newline="") as stream:
-                        writer = csv.writer(stream)
-                        if stream.tell() == 0:
-                            writer.writerow(INDEX_FIELDS)
-                        writer.writerows(additions)
-                    known.update(r[1] for r in additions)
-                    frame_count += len(additions)
-            except Exception as exc:
-                failed += 1
-                print(f"Failed {jobs[job]}: {exc}")
-            bar.update()
-            bar.set_postfix(saved=saved, empty=empty, failed=failed, frames=frame_count, refresh=False)
-            if bar.disable and (completed == 1 or completed % 25 == 0):
-                print(f"Processed {completed}/{len(todo)} broadcasts; {frame_count} frames indexed; "
-                      f"{failed} broadcast errors, {frame_failed} frame errors", flush=True)
+                identifier = next(todo_iter)
+            except StopIteration:
+                return False
+            jobs[pool.submit(
+                process_broadcast,
+                identifier,
+                args.captions_dir,
+                args.frames_dir,
+                keywords,
+                args.interval,
+                not args.no_frames,
+            )] = identifier
+            return True
+
+        for _ in range(min(len(todo), max(1, args.workers * 2))):
+            submit_next()
+
+        index_context = index_path.open("a", newline="") if not args.no_frames else nullcontext()
+        with index_context as stream:
+            writer = csv.writer(stream) if stream is not None else None
+            if writer is not None and stream is not None and stream.tell() == 0:
+                writer.writerow(INDEX_FIELDS)
+
+            completed = 0
+            while jobs:
+                done, _ = wait(jobs, return_when=FIRST_COMPLETED)
+                for job in done:
+                    identifier = jobs.pop(job)
+                    try:
+                        status, rows, n_fail = job.result()
+                        if status == "saved":
+                            saved += 1
+                        elif status == "empty":
+                            empty += 1
+                        elif status == "failed":
+                            failed += 1
+                        frame_failed += n_fail
+                        known = indexed.setdefault(identifier, set())
+                        additions = [r for r in rows if r[1] not in known]
+                        if additions:
+                            if writer is not None:
+                                writer.writerows(additions)
+                            known.update(r[1] for r in additions)
+                            frame_count += len(additions)
+                    except (
+                        IndexError,
+                        KeyError,
+                        OSError,
+                        TypeError,
+                        ValueError,
+                        requests.RequestException,
+                        zipfile.BadZipFile,
+                    ) as exc:
+                        failed += 1
+                        print(f"Failed {identifier}: {exc}")
+
+                    completed += 1
+                    submit_next()
+                    bar.update()
+                    bar.set_postfix(saved=saved, empty=empty, failed=failed, frames=frame_count, refresh=False)
+                    if bar.disable and (completed == 1 or completed % 25 == 0):
+                        print(f"Processed {completed}/{len(todo)} broadcasts; {frame_count} frames indexed; "
+                              f"{failed} broadcast errors, {frame_failed} frame errors", flush=True)
 
     if saved and not args.no_frames:
         # Previously unmatched frames may now have newly available captions.
