@@ -23,10 +23,13 @@ import json
 import re
 import threading
 import time
+import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import UTC, date, datetime, timedelta
 from functools import lru_cache
 from pathlib import Path
+from tempfile import TemporaryFile
+from urllib.parse import quote
 
 import requests
 from tqdm import tqdm
@@ -45,18 +48,19 @@ THUMB_RE = re.compile(r"_(\d+)\.jpg$")
 _local = threading.local()
 
 
-def fetch_with_retries(url, **params):
+def fetch_with_retries(url, *, stream=False, **params):
     """GET with a per-thread keep-alive session; backs off on rate limits and server errors."""
     if not hasattr(_local, "session"):
         _local.session = requests.Session()
         _local.session.headers.update(HEADERS)
     for attempt in range(6):
         try:
-            response = _local.session.get(url, params=params, timeout=60)
+            response = _local.session.get(url, params=params, timeout=60, stream=stream)
             if response.status_code not in RETRY_CODES:
                 response.raise_for_status()
                 return response
             wait = response.headers.get("Retry-After", "")
+            response.close()
         except (requests.ConnectionError, requests.Timeout):
             wait = ""
         if attempt == 5:
@@ -118,9 +122,30 @@ def caption_bounds(minutes, second):
     return "", ""
 
 
+def save_thumbnail(path, content):
+    if not content.startswith(b"\xff\xd8") or not content.endswith(b"\xff\xd9"):
+        raise ValueError("Invalid JPEG")
+    write_atomic(path, content)
+
+
+def download_thumbnail_bundle(identifier, missing, folder):
+    """Fetch the Archive's thumbnail-only ZIP; never extract paths supplied by the ZIP."""
+    url = f"{BASE}/compress/{identifier}/formats=THUMBNAIL&file=/{identifier}.zip"
+    with TemporaryFile() as tmp:
+        with fetch_with_retries(url, stream=True) as response:
+            for chunk in response.iter_content(256 * 1024):
+                tmp.write(chunk)
+        with zipfile.ZipFile(tmp) as archive:
+            members = set(archive.namelist())
+            for second, name in missing.items():
+                if name in members:
+                    save_thumbnail(folder / f"{second:06d}.jpg", archive.read(name))
+
+
 def collect_broadcast_frames(identifier, minutes, keywords, interval, frames_dir):
     """Download matching thumbnails for one broadcast; returns (rows, failed_count)."""
-    files = fetch_with_retries(f"{BASE}/metadata/{identifier}").json()["files"]
+    metadata = fetch_with_retries(f"{BASE}/metadata/{identifier}").json()
+    files = metadata["files"]
     thumbs = {
         int(m.group(1)): f["name"]
         for f in files
@@ -141,16 +166,35 @@ def collect_broadcast_frames(identifier, minutes, keywords, interval, frames_dir
         if last is None or second - last >= interval:
             chosen[second], last = candidates[second], second
 
+    folder = frames_dir / identifier
+    missing = {s: thumbs[s] for s in chosen if not (folder / f"{s:06d}.jpg").is_file()}
+    if missing:
+        folder.mkdir(parents=True, exist_ok=True)
+    # Avoid downloading a whole ZIP for a few missing or keyword-selected frames.
+    if len(missing) >= 8 and len(missing) * 2 >= len(thumbs):
+        try:
+            download_thumbnail_bundle(identifier, missing, folder)
+        except (OSError, EOFError, ValueError, zipfile.BadZipFile) as exc:
+            print(f"Thumbnail bundle unavailable ({identifier}); resuming individual files: {exc}")
+
+    canonical = f"{BASE}/download/{identifier}"
+    server, directory = metadata.get("server") or "", metadata.get("dir") or ""
+    source = canonical
+    if re.fullmatch(r"[a-zA-Z0-9.-]+\.archive\.org", server) and directory.endswith(f"/items/{identifier}"):
+        source = f"https://{server}{directory}"
     rows, failed = [], 0
     for second, keyword in chosen.items():
-        target = frames_dir / identifier / f"{second:06d}.jpg"
+        target = folder / f"{second:06d}.jpg"
         if not target.is_file():
-            target.parent.mkdir(parents=True, exist_ok=True)
             try:
-                content = fetch_with_retries(f"{BASE}/download/{identifier}/{thumbs[second]}").content
-                if not content.startswith(b"\xff\xd8") or not content.endswith(b"\xff\xd9"):
-                    raise ValueError("Invalid JPEG")
-                write_atomic(target, content)
+                name = quote(thumbs[second])
+                try:
+                    save_thumbnail(target, fetch_with_retries(f"{source}/{name}").content)
+                except (OSError, ValueError):
+                    if source == canonical:
+                        raise
+                    source = canonical
+                    save_thumbnail(target, fetch_with_retries(f"{source}/{name}").content)
             except Exception as exc:
                 failed += 1
                 print(f"Frame failed ({identifier}/{thumbs[second]}): {exc}")
@@ -214,6 +258,7 @@ def main():
     parser.add_argument("--start", type=date.fromisoformat, default=today - timedelta(days=183))
     parser.add_argument("--end", type=date.fromisoformat, default=today)
     parser.add_argument("--workers", type=int, default=4, help="Parallel broadcasts (default: 4)")
+    parser.add_argument("--newest-first", action="store_true", help="Schedule the newest broadcasts first")
     parser.add_argument("--captions-dir", type=Path, default=DATA_DIR / "captions")
     parser.add_argument("--frames-dir", type=Path, default=DATA_DIR / "frames")
     parser.add_argument("--keywords", nargs="+", help="Optional: restrict frames to keyword windows")
@@ -231,6 +276,8 @@ def main():
 
     print(f"Listing broadcasts {start} .. {end}...", flush=True)
     ids = list_broadcasts(start, end)
+    if args.newest_first:
+        ids.reverse()
     todo = [
         i for i in ids
         if not args.no_frames or not (args.captions_dir / f"{i}.jsonl").is_file()
