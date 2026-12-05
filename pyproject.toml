@@ -14,7 +14,7 @@ dependencies = [
 
 [project.scripts]
 collect = "nlp4css_project.collect:main"
-collect-transcripts = "nlp4css_project.collect:main"
+collect-captions = "nlp4css_project.collect:main"
 
 [build-system]
 requires = ["uv_build>=0.13.1,<0.14.0"]

@@ -14,12 +14,13 @@ uv sync
 uv run collect --start 2023-12-03 --end 2026-12-03
 ```
 
-Defaults to the last 6 months (`--start`/`--end` in `YYYY-MM-DD`). Resumes automatically by skipping broadcasts already saved on disk.
+Defaults to the last 6 months (`--start`/`--end` in `YYYY-MM-DD`). Resumes automatically by reusing caption files and JPEGs already on disk.
 
-- **Captions:** `data/cnn_archive/transcripts/<broadcast_id>.jsonl` (`{"id", "start", "end", "text"}`, 1-minute snippets, lowercase, `>>` marks speaker changes).
-- **Frames:** for any minute matching `--keywords` (default: `"kalshi"`, `"prediction market"`), saves thumbnails (±30 s, every `--interval` 30 s) to `data/cnn_archive/frames/<broadcast_id>/<seconds>.jpg` and updates `index.csv`. Pass `--no-frames` to skip frames.
+- **Captions:** `data/raw/captions/<broadcast_id>.jsonl` (`{"id", "start", "end", "text"}`, 1-minute snippets, lowercase, `>>` marks speaker changes).
+- **Frames:** downloads every timestamped Archive thumbnail, without keyword filtering or interval sampling, to `data/raw/frames/<broadcast_id>/<seconds>.jpg`. Updates `index.csv` after each broadcast. Pass `--no-frames` for captions only, or explicitly set `--keywords` or `--interval` to collect a subset.
+- **Caption alignment:** For each frame, `minute_start` and `minute_end` identify the caption in the same broadcast where `start <= seconds < end`. Both are blank if no caption covers the frame. The optional `keyword` records why a frame was selected in a filtered run, not necessarily what the aligned caption says. Existing index rows are realigned on resume.
 
 ## Data
 
-- `data/cnn_archive/transcripts/` — 900 JSONL files across 40 days (2025-12-02 to 2026-11-04; Kalshi partnership/mentions start 2025-12-02)
-- `data/cnn_archive/frames/` — 1,816 JPG thumbnails across 65 broadcasts, indexed in `index.csv`
+- `data/raw/captions/` — one JSONL file per broadcast with available captions
+- `data/raw/frames/` — timestamped JPG thumbnails, indexed in `index.csv`

@@ -6,11 +6,10 @@
 """Download CNNW captions and matching screenshots from the Internet Archive TV News Archive.
 
 For each CNNW broadcast in the date range (UTC):
-1. Saves 1-minute closed-caption snippets to data/cnn_archive/transcripts/<id>.jsonl
+1. Saves 1-minute closed-caption snippets to data/raw/captions/<id>.jsonl
    (skips broadcasts whose .jsonl file already exists on disk).
-2. If any caption minute mentions a keyword (default: "kalshi", "prediction market"),
-   downloads public thumbnails (±30 s, thinned to --interval) to
-   data/cnn_archive/frames/<id>/<seconds>.jpg and updates frames/index.csv.
+2. Downloads all timestamped Archive thumbnails to data/raw/frames/<id>/<seconds>.jpg
+   and indexes them in frames/index.csv, even for broadcasts without captions.
 
 Usage:
     uv run collect --start 2023-12-03 --end 2026-12-03
@@ -26,16 +25,18 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import UTC, date, datetime, timedelta
+from functools import lru_cache
 from pathlib import Path
 
 import requests
 from tqdm import tqdm
 
 BASE = "https://archive.org"
-DATA_DIR = Path(__file__).resolve().parents[2] / "data" / "cnn_archive"
-HEADERS = {"User-Agent": "nlp4css-transcript-study/1.0"}
+DATA_DIR = Path(__file__).resolve().parents[2] / "data" / "raw"
+HEADERS = {"User-Agent": "nlp4css-caption-study/1.0"}
 RETRY_CODES = {429, 500, 502, 503, 504}
 MARGIN = 30  # seconds of context before and after a matching minute
+INDEX_FIELDS = ["broadcast_id", "seconds", "minute_start", "keyword", "file", "minute_end"]
 
 SNIPPET_RE = re.compile(r'href="/start/(\d+)/end/(\d+)".*?class="snipin[^"]*"[^>]*>(.*?)</div>', re.S)
 TAG_RE = re.compile(r"<[^>]+>")
@@ -103,33 +104,37 @@ def parse_captions(page):
     return sorted(minutes, key=lambda m: m["start"])
 
 
-def find_keyword_minutes(jsonl_path, keywords):
-    """Return [(start, end, keyword)] for each caption minute mentioning a keyword."""
-    hits = []
-    for line in jsonl_path.read_text().splitlines():
-        if not line.strip():
-            continue
-        minute = json.loads(line)
-        text = minute["text"].lower()
-        hit = next((k for k in keywords if k in text), None)
-        if hit:
-            hits.append((minute["start"], minute["end"], hit))
-    return hits
+def read_minutes(path):
+    if not path.is_file():
+        return []
+    with path.open() as stream:
+        return sorted((json.loads(line) for line in stream if line.strip()), key=lambda m: m["start"])
 
 
-def collect_broadcast_frames(identifier, hits, interval, frames_dir):
+def caption_bounds(minutes, second):
+    for minute in reversed(minutes):
+        if minute["start"] <= second < minute["end"]:
+            return minute["start"], minute["end"]
+    return "", ""
+
+
+def collect_broadcast_frames(identifier, minutes, keywords, interval, frames_dir):
     """Download matching thumbnails for one broadcast; returns (rows, failed_count)."""
-    files = fetch_with_retries(f"{BASE}/metadata/{identifier}").json().get("files", [])
+    files = fetch_with_retries(f"{BASE}/metadata/{identifier}").json()["files"]
     thumbs = {
         int(m.group(1)): f["name"]
         for f in files
         if f.get("format") == "Thumbnail" and (m := THUMB_RE.search(f["name"]))
     }
-    candidates = {}
-    for start, end, keyword in hits:
-        for second in thumbs:
-            if start - MARGIN <= second < end + MARGIN:
-                candidates.setdefault(second, (start, keyword))
+    candidates = dict.fromkeys(thumbs, "") if not keywords else {}
+    if keywords:
+        for minute in minutes:
+            text = minute["text"].lower()
+            keyword = next((k for k in keywords if k in text), None)
+            if keyword:
+                for second in thumbs:
+                    if minute["start"] - MARGIN <= second < minute["end"] + MARGIN:
+                        candidates.setdefault(second, keyword)
 
     chosen, last = {}, None
     for second in sorted(candidates):
@@ -137,18 +142,21 @@ def collect_broadcast_frames(identifier, hits, interval, frames_dir):
             chosen[second], last = candidates[second], second
 
     rows, failed = [], 0
-    for second, (start, keyword) in chosen.items():
+    for second, keyword in chosen.items():
         target = frames_dir / identifier / f"{second:06d}.jpg"
         if not target.is_file():
             target.parent.mkdir(parents=True, exist_ok=True)
             try:
                 content = fetch_with_retries(f"{BASE}/download/{identifier}/{thumbs[second]}").content
+                if not content.startswith(b"\xff\xd8") or not content.endswith(b"\xff\xd9"):
+                    raise ValueError("Invalid JPEG")
                 write_atomic(target, content)
             except Exception as exc:
                 failed += 1
                 print(f"Frame failed ({identifier}/{thumbs[second]}): {exc}")
                 continue
-        rows.append([identifier, second, start, keyword, str(target.relative_to(frames_dir))])
+        start, end = caption_bounds(minutes, second)
+        rows.append([identifier, second, start, keyword, str(target.relative_to(frames_dir)), end])
     return rows, failed
 
 
@@ -157,41 +165,47 @@ def process_broadcast(identifier, captions_dir, frames_dir, keywords, interval, 
     caption_path = captions_dir / f"{identifier}.jsonl"
     status = "skipped"
     if not caption_path.is_file():
-        minutes = parse_captions(fetch_with_retries(f"{BASE}/details/{identifier}").text)
-        if not minutes:
-            return "empty", [], 0
-        payload = "".join(json.dumps({"id": identifier, **m}, ensure_ascii=False) + "\n" for m in minutes)
-        write_atomic(caption_path, payload)
-        status = "saved"
+        try:
+            minutes = parse_captions(fetch_with_retries(f"{BASE}/details/{identifier}").text)
+        except OSError as exc:
+            print(f"Caption fetch failed ({identifier}): {exc}", flush=True)
+            minutes = []
+            status = "failed"
+        if minutes:
+            payload = "".join(json.dumps({"id": identifier, **m}, ensure_ascii=False) + "\n" for m in minutes)
+            write_atomic(caption_path, payload)
+            status = "saved"
+        elif status != "failed":
+            status = "empty"
 
     if not collect_frames:
         return status, [], 0
 
-    hits = find_keyword_minutes(caption_path, keywords)
-    if not hits or (frames_dir / identifier).is_dir():
-        return status, [], 0
-
-    rows, failed = collect_broadcast_frames(identifier, hits, interval, frames_dir)
+    rows, failed = collect_broadcast_frames(identifier, read_minutes(caption_path), keywords, interval, frames_dir)
     return status, rows, failed
 
 
-def load_index(frames_dir):
-    path = frames_dir / "index.csv"
-    if not path.is_file():
-        return {}
-    with path.open(newline="") as stream:
-        reader = csv.reader(stream)
-        next(reader, None)
-        return {(r[0], int(r[1])): [r[0], int(r[1]), int(r[2]), r[3], r[4]] for r in reader if len(r) >= 5}
-
-
-def write_index(by_key, frames_dir):
-    frames_dir.mkdir(parents=True, exist_ok=True)
-    rows = sorted(by_key.values(), key=lambda r: (r[0], int(r[1])))
-    tmp = frames_dir / "index.csv.tmp"
-    with tmp.open("w", newline="") as stream:
-        csv.writer(stream).writerows([["broadcast_id", "seconds", "minute_start", "keyword", "file"], *rows])
-    tmp.replace(frames_dir / "index.csv")
+def sync_index(index_path, captions_dir):
+    """Refresh caption joins on saved rows before appending, including legacy keyword rows."""
+    indexed = {}
+    if not index_path.exists():
+        return indexed
+    minutes_for = lru_cache(maxsize=8)(lambda identifier: read_minutes(captions_dir / f"{identifier}.jsonl"))
+    tmp = index_path.with_suffix(".csv.tmp")
+    with index_path.open(newline="") as src, tmp.open("w", newline="") as dst:
+        writer = csv.DictWriter(dst, fieldnames=INDEX_FIELDS)
+        writer.writeheader()
+        for row in csv.DictReader(src):
+            identifier, second = row["broadcast_id"], int(row["seconds"])
+            if not (index_path.parent / row["file"]).is_file():
+                continue
+            known = indexed.setdefault(identifier, set())
+            if second not in known:
+                row["minute_start"], row["minute_end"] = caption_bounds(minutes_for(identifier), second)
+                writer.writerow(row)
+                known.add(second)
+    tmp.replace(index_path)
+    return indexed
 
 
 def main():
@@ -200,10 +214,10 @@ def main():
     parser.add_argument("--start", type=date.fromisoformat, default=today - timedelta(days=183))
     parser.add_argument("--end", type=date.fromisoformat, default=today)
     parser.add_argument("--workers", type=int, default=4, help="Parallel broadcasts (default: 4)")
-    parser.add_argument("--captions-dir", type=Path, default=DATA_DIR / "transcripts")
+    parser.add_argument("--captions-dir", type=Path, default=DATA_DIR / "captions")
     parser.add_argument("--frames-dir", type=Path, default=DATA_DIR / "frames")
-    parser.add_argument("--keywords", nargs="+", default=["kalshi", "prediction market"])
-    parser.add_argument("--interval", type=int, default=30, help="Seconds between frames (default: 30)")
+    parser.add_argument("--keywords", nargs="+", help="Optional: restrict frames to keyword windows")
+    parser.add_argument("--interval", type=int, default=0, help="Minimum seconds between frames (default: no thinning)")
     parser.add_argument("--no-frames", action="store_true", help="Only download captions")
     args = parser.parse_args()
 
@@ -214,20 +228,19 @@ def main():
     args.captions_dir.mkdir(parents=True, exist_ok=True)
     if not args.no_frames:
         args.frames_dir.mkdir(parents=True, exist_ok=True)
-    for leftover in list(args.captions_dir.glob("*.part")) + list(args.frames_dir.glob("*/*.part")):
-        leftover.unlink()
 
     print(f"Listing broadcasts {start} .. {end}...", flush=True)
     ids = list_broadcasts(start, end)
     todo = [
         i for i in ids
-        if not (args.captions_dir / f"{i}.jsonl").is_file()
-        or (not args.no_frames and not (args.frames_dir / i).is_dir())
+        if not args.no_frames or not (args.captions_dir / f"{i}.jsonl").is_file()
     ]
     print(f"{len(ids)} broadcasts ({start} .. {end}); {len(ids) - len(todo)} already on disk, fetching {len(todo)}", flush=True)
 
-    keywords = [k.lower() for k in args.keywords]
-    by_key = load_index(args.frames_dir) if not args.no_frames else {}
+    keywords = [k.lower() for k in (args.keywords or [])]
+    index_path = args.frames_dir / "index.csv"
+    indexed = {} if args.no_frames else sync_index(index_path, args.captions_dir)
+    frame_count = sum(map(len, indexed.values()))
     saved = empty = failed = frame_failed = 0
 
     with ThreadPoolExecutor(args.workers) as pool, tqdm(total=len(todo), unit="show") as bar:
@@ -237,25 +250,39 @@ def main():
             ): i
             for i in todo
         }
-        for job in as_completed(jobs):
+        for completed, job in enumerate(as_completed(jobs), 1):
             try:
                 status, rows, n_fail = job.result()
                 if status == "saved":
                     saved += 1
                 elif status == "empty":
                     empty += 1
+                elif status == "failed":
+                    failed += 1
                 frame_failed += n_fail
-                for r in rows:
-                    by_key[(r[0], int(r[1]))] = r
+                known = indexed.setdefault(jobs[job], set())
+                additions = [r for r in rows if r[1] not in known]
+                if additions:
+                    with index_path.open("a", newline="") as stream:
+                        writer = csv.writer(stream)
+                        if stream.tell() == 0:
+                            writer.writerow(INDEX_FIELDS)
+                        writer.writerows(additions)
+                    known.update(r[1] for r in additions)
+                    frame_count += len(additions)
             except Exception as exc:
                 failed += 1
                 print(f"Failed {jobs[job]}: {exc}")
             bar.update()
-            bar.set_postfix(saved=saved, empty=empty, failed=failed, frames=len(by_key), refresh=False)
+            bar.set_postfix(saved=saved, empty=empty, failed=failed, frames=frame_count, refresh=False)
+            if bar.disable and (completed == 1 or completed % 25 == 0):
+                print(f"Processed {completed}/{len(todo)} broadcasts; {frame_count} frames indexed; "
+                      f"{failed} broadcast errors, {frame_failed} frame errors", flush=True)
 
-    if not args.no_frames and by_key:
-        write_index(by_key, args.frames_dir)
-    print(f"Done: saved {saved} | empty {empty} | failed {failed} | frames indexed {len(by_key)} (frame failures {frame_failed})")
+    if saved and not args.no_frames:
+        # Previously unmatched frames may now have newly available captions.
+        sync_index(index_path, args.captions_dir)
+    print(f"Done: saved {saved} | empty {empty} | failed {failed} | frames indexed {frame_count} (frame failures {frame_failed})")
 
 
 if __name__ == "__main__":
