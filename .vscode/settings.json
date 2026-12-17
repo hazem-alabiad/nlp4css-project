@@ -4,7 +4,13 @@
     "cSpell.words": [
         "forecastex",
         "forcelist",
+        "axvline",
+        "edgecolor",
+        "figsize",
+        "kalshi",
         "kaggle",
+        "betfair",
+        "linestyle",
         "metaculus",
         "noheader",
         "nounits",
@@ -15,6 +21,8 @@
         "pyarrow",
         "qwen",
         "rapidmlx",
-        "sportsbooks"
+        "sportsbooks",
+        "xlabel",
+        "ylabel"
     ]
 }
