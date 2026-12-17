@@ -1,0 +1,128 @@
+rapid-mlx: anonymous usage reporting is ON (PostHog Cloud, US; no IP/location, no prompts or outputs). Turn off: rapid-mlx telemetry off | RAPID_MLX_TELEMETRY=0 | DO_NOT_TRACK=1. Details: https://rapidmlx.com/docs/telemetry
+  Alias: gemma-4-12b-4bit → mlx-community/gemma-4-12B-it-4bit
+INFO:rapid_mlx.model_auto_config:Resolved alias profile for 'gemma-4-12b-4bit' → tool_call_parser=gemma4, reasoning_parser=gemma4, is_hybrid=False, supports_spec_decode=True, suffix_tier=unknown, pflash_tier=unknown, turboquant_tier=unknown
+INFO:rapid_mlx.cli:Auto-configured --tool-call-parser gemma4
+INFO:rapid_mlx.server:Host-header allowlist enabled (allowed_hosts=['localhost', '127.0.0.1', '[::1]', '*.localhost'])
+
+  🐆 Rapid-MLX
+  ─────────
+  Features: tools: gemma4, gc-control
+  Model: mlx-community/gemma-4-12B-it-4bit
+INFO:rapid_mlx.kv_cache_dtype:KV cache dtype: bf16 (model=mlx-community/gemma-4-12B-it-4bit) — bf16 selected (no QuantizedKVCache wrap)
+INFO:rapid_mlx.cli:Non-trimmable model cache detected with --enable-prefix-cache: auto-setting --hybrid-cache-entries=8 (pass --hybrid-cache-entries 0 to disable)
+INFO:rapid_mlx.cli:Bench-verified model profile: auto-setting --prefill-step-size=512 (pass --prefill-step-size explicitly to override)
+Mode: Continuous batching (for multiple concurrent users)
+Stream interval: 1 tokens
+Memory-aware cache: 20% of RAM (index=radix)
+
+  !! Memory pressure warning: this model is likely too large for your hardware.
+  Continuing may trigger a macOS kernel panic (see issue #324).
+
+    Model on disk:              6.3 GB
+    Catalog working set:        8.6 GB
+    Currently used by OS:        11 GB
+    Total system RAM:            16 GB  (121% projected utilization)
+
+  Apple Silicon firmware can panic the whole system rather than
+  raise an OOM error when unified-memory pressure exceeds the
+  iBoot AMCC threshold. Recommended actions:
+
+    - Close other apps to free RAM, or
+    - Pick a smaller model:    rapid-mlx models
+    - Or lower memory headroom: rapid-mlx serve <model> --gpu-memory-utilization 0.75
+
+INFO:rapid_mlx.utils.generation_config:generation_config: loaded sampling defaults from /Users/hazem/.cache/huggingface/hub/models--mlx-community--gemma-4-12B-it-4bit/snapshots/73bcf09092aa277861d5a191b989b666f7f32e8f/generation_config.json: {'temperature': 1.0, 'top_p': 0.95, 'top_k': 64}
+INFO:rapid_mlx.server:Loading model with BatchedEngine: mlx-community/gemma-4-12B-it-4bit
+INFO:rapid_mlx.server:Model loaded: mlx-community/gemma-4-12B-it-4bit
+INFO:rapid_mlx.server:Native tool format enabled for parser: gemma4
+INFO:rapid_mlx.server:Default max tokens: 32768
+INFO:rapid_mlx.runtime.model_registry:Registered model 'mlx-community/gemma-4-12B-it-4bit' (aliases={'gemma-4-12b-4bit'}, default=True)
+
+  Starting server on http://127.0.0.1:7659 (warming up — this can take a few seconds)
+
+INFO:     Started server process [71797]
+INFO:     Waiting for application startup.
+INFO:rapid_mlx.server:GC control enabled: thresholds set to (100000, 50, 50)
+INFO:rapid_mlx.engine_core:MLX step thread initialized: stream=Stream(Device(gpu, 0), 2) (worker default = generation_stream)
+INFO:rapid_mlx.models.mllm:Loading MLLM: /Users/hazem/.cache/huggingface/hub/models--mlx-community--gemma-4-12B-it-4bit/snapshots/73bcf09092aa277861d5a191b989b666f7f32e8f
+INFO:rapid_mlx.utils.generation_config:generation_config: loaded extra EOS token ids from /Users/hazem/.cache/huggingface/hub/models--mlx-community--gemma-4-12B-it-4bit/snapshots/73bcf09092aa277861d5a191b989b666f7f32e8f/generation_config.json: [1, 106, 50]
+INFO:rapid_mlx.utils.tokenizer:augment_eos: set _rapid_extra_eos_token_ids=[1, 50, 106] on GemmaTokenizer for /Users/hazem/.cache/huggingface/hub/models--mlx-community--gemma-4-12B-it-4bit/snapshots/73bcf09092aa277861d5a191b989b666f7f32e8f
+INFO:rapid_mlx.models.mllm:MLLM loaded successfully: /Users/hazem/.cache/huggingface/hub/models--mlx-community--gemma-4-12B-it-4bit/snapshots/73bcf09092aa277861d5a191b989b666f7f32e8f
+INFO:rapid_mlx.models.mllm:Native video pipeline enabled (temporal 3D conv + M-RoPE)
+INFO:rapid_mlx.utils.chat_template_registry:Resolved chat template from profile gemma4_full
+INFO:rapid_mlx.mllm_scheduler:MLLM Scheduler started with max_num_seqs=256
+INFO:rapid_mlx.engine.batched:MLLM Scheduler started with continuous batching: max_num_seqs=256, prefill_batch=8, completion_batch=32, prefill_step_size=512, vision_prefill_token_budget=8192, vision_min_pixels=model-default, vision_max_pixels=model-default
+INFO:rapid_mlx.engine.batched:BatchedEngine loaded: /Users/hazem/.cache/huggingface/hub/models--mlx-community--gemma-4-12B-it-4bit/snapshots/73bcf09092aa277861d5a191b989b666f7f32e8f (mllm=True)
+INFO:rapid_mlx.server:Warming up (compiling Metal shaders)...
+INFO:rapid_mlx.server:Warmup complete (0.0s)
+INFO:rapid_mlx.server:Tool-grammar warmup complete (LLTokenizer pre-built for parser 'gemma4')
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://127.0.0.1:7659 (Press CTRL+C to quit)
+INFO:mlx_vlm.apc:APC enabled (block_size=16, num_blocks=0, hash=fast, disk=False)
+INFO:rapid_mlx.mllm_batch_generator:MLLMBatchGenerator: exact prefix cache keeps up to 8 entries within 0.5 GB
+INFO:rapid_mlx.mllm_batch_generator:MLLMBatchGenerator: exact prefix caching enabled for hybrid prompt-cache state
+INFO:rapid_mlx.mllm_batch_generator:MLLMBatchGenerator: Using VLM's language_model for batched generation
+INFO:rapid_mlx.mllm_batch_generator:MLLMBatchGenerator: Vision cache enabled (size=100)
+INFO:rapid_mlx.mllm_batch_generator:MLLMBatchGenerator: Vision-feature cache enabled (size=32) — repeated images skip the vision encoder
+  Ready: http://127.0.0.1:7659
+
+  OpenAI:    http://127.0.0.1:7659/v1
+  Anthropic: http://127.0.0.1:7659
+  Model:     gemma-4-12b-4bit
+
+  Connect:
+    Chat          rapid-mlx chat --base-url http://127.0.0.1:7659
+    Coding agent  rapid-mlx launch codex
+    Python        rapid-mlx connect openai-python --base-url http://127.0.0.1:7659/v1
+INFO:     127.0.0.1:51020 - "GET /v1/models HTTP/1.1" 200 OK
+Ready: gemma-4-12b-4bit
+INFO:rapid_mlx.routes.chat:[REQUEST] POST /v1/chat/completions stream=False model='gemma-4-12b-4bit' max_tokens=256 temp=0.0 msgs=2 roles=['system', 'user'] total_chars=2715 tools=0 response_format=None
+INFO:rapid_mlx.routes.chat:tool-grammar request=1328f7520 model='gemma-4-12b-4bit' admission=skipped:no_tools
+INFO:rapid_mlx.routes.chat:[REQUEST] POST /v1/chat/completions stream=False model='gemma-4-12b-4bit' max_tokens=256 temp=0.0 msgs=2 roles=['system', 'user'] total_chars=3185 tools=0 response_format=None
+INFO:rapid_mlx.routes.chat:tool-grammar request=13231a490 model='gemma-4-12b-4bit' admission=skipped:no_tools
+INFO:rapid_mlx.routes.chat:[REQUEST] POST /v1/chat/completions stream=False model='gemma-4-12b-4bit' max_tokens=256 temp=0.0 msgs=2 roles=['system', 'user'] total_chars=3443 tools=0 response_format=None
+INFO:rapid_mlx.routes.chat:tool-grammar request=132299540 model='gemma-4-12b-4bit' admission=skipped:no_tools
+INFO:rapid_mlx.routes.chat:[REQUEST] POST /v1/chat/completions stream=False model='gemma-4-12b-4bit' max_tokens=256 temp=0.0 msgs=2 roles=['system', 'user'] total_chars=3441 tools=0 response_format=None
+INFO:rapid_mlx.routes.chat:tool-grammar request=13229b9d0 model='gemma-4-12b-4bit' admission=skipped:no_tools
+INFO:rapid_mlx.mllm_batch_generator:[mllm_apc] request=193a5065-858 HIT prompt_tokens=584 cached=569 remaining=15
+INFO:rapid_mlx.service.helpers:[disconnect_guard] poll #10 disconnected=False elapsed=5.0s
+INFO:rapid_mlx.service.helpers:[disconnect_guard] poll #10 disconnected=False elapsed=5.0s
+INFO:rapid_mlx.service.helpers:[disconnect_guard] poll #10 disconnected=False elapsed=5.0s
+INFO:rapid_mlx.service.helpers:[disconnect_guard] poll #10 disconnected=False elapsed=5.0s
+INFO:rapid_mlx.mllm_batch_generator:[mllm_apc] byte budget: evicted 1 exact entry, 405 MB retained of 529 MB
+INFO:rapid_mlx.service.helpers:[disconnect_guard] poll #20 disconnected=False elapsed=10.0s
+INFO:rapid_mlx.service.helpers:[disconnect_guard] poll #20 disconnected=False elapsed=10.0s
+INFO:rapid_mlx.service.helpers:[disconnect_guard] poll #20 disconnected=False elapsed=10.0s
+INFO:rapid_mlx.service.helpers:[disconnect_guard] poll #20 disconnected=False elapsed=10.0s
+INFO:rapid_mlx.service.helpers:[disconnect_guard] poll #30 disconnected=False elapsed=15.1s
+INFO:rapid_mlx.service.helpers:[disconnect_guard] poll #30 disconnected=False elapsed=15.1s
+INFO:rapid_mlx.service.helpers:[disconnect_guard] poll #30 disconnected=False elapsed=15.1s
+INFO:rapid_mlx.service.helpers:[disconnect_guard] poll #30 disconnected=False elapsed=15.0s
+INFO:rapid_mlx.service.helpers:[disconnect_guard] poll #40 disconnected=False elapsed=20.1s
+INFO:rapid_mlx.service.helpers:[disconnect_guard] poll #40 disconnected=False elapsed=20.1s
+INFO:rapid_mlx.service.helpers:[disconnect_guard] poll #40 disconnected=False elapsed=20.1s
+INFO:rapid_mlx.service.helpers:[disconnect_guard] poll #40 disconnected=False elapsed=20.0s
+INFO:rapid_mlx.service.helpers:[disconnect_guard] poll #50 disconnected=False elapsed=25.1s
+INFO:rapid_mlx.service.helpers:[disconnect_guard] poll #50 disconnected=False elapsed=25.1s
+INFO:rapid_mlx.service.helpers:[disconnect_guard] poll #50 disconnected=False elapsed=25.1s
+INFO:rapid_mlx.service.helpers:[disconnect_guard] poll #50 disconnected=False elapsed=25.1s
+INFO:rapid_mlx.output_router:[OutputRouter] Gemma 4 format detected: channel=100/101, tool=48/49
+INFO:rapid_mlx.routes.chat:Chat completion: 7 tokens in 31.04s (0.2 tok/s)
+INFO:     127.0.0.1:51020 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:rapid_mlx.routes.chat:[REQUEST] POST /v1/chat/completions stream=False model='gemma-4-12b-4bit' max_tokens=256 temp=0.0 msgs=2 roles=['system', 'user'] total_chars=3215 tools=0 response_format=None
+INFO:rapid_mlx.routes.chat:tool-grammar request=13231acb0 model='gemma-4-12b-4bit' admission=skipped:no_tools
+INFO:rapid_mlx.routes.chat:Chat completion: 8 tokens in 31.29s (0.3 tok/s)
+INFO:     127.0.0.1:51023 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:rapid_mlx.service.helpers:[disconnect_guard] poll #60 disconnected=False elapsed=31.6s
+INFO:rapid_mlx.service.helpers:[disconnect_guard] poll #60 disconnected=False elapsed=31.6s
+INFO:rapid_mlx.routes.chat:Chat completion: 17 tokens in 32.23s (0.5 tok/s)
+INFO:     127.0.0.1:51021 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:rapid_mlx.routes.chat:Chat completion: 35 tokens in 33.48s (1.0 tok/s)
+INFO:     127.0.0.1:51022 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:rapid_mlx.service.helpers:[disconnect_guard] poll #10 disconnected=False elapsed=5.0s
+INFO:rapid_mlx.service.helpers:[disconnect_guard] poll #20 disconnected=False elapsed=10.0s
+INFO:rapid_mlx.routes.chat:Chat completion: 25 tokens in 12.95s (1.9 tok/s)
+INFO:     127.0.0.1:51020 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+Total time: 44.27s
+Throughput: 6.78 captions/min
+Failed: 0

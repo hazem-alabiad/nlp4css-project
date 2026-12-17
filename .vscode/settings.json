@@ -1,4 +1,20 @@
 {
     "python-envs.defaultEnvManager": "ms-python.python:venv",
-    "python.terminal.useEnvFile": true
+    "python.terminal.useEnvFile": true,
+    "cSpell.words": [
+        "forecastex",
+        "forcelist",
+        "kaggle",
+        "metaculus",
+        "noheader",
+        "nounits",
+        "ollama",
+        "openrouter",
+        "polymarket",
+        "predictit",
+        "pyarrow",
+        "qwen",
+        "rapidmlx",
+        "sportsbooks"
+    ]
 }

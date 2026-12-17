@@ -26,3 +26,11 @@ build-backend = "uv_build"
 
 [tool.uv.build-backend]
 module-name = "nlp4css_project"
+
+[dependency-groups]
+dev = [
+    "ruff>=0.17.8",
+]
+
+[tool.ruff.lint]
+extend-select = ["I"]
