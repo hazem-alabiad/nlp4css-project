@@ -13,6 +13,7 @@ dependencies = [
     "matplotlib>=3.11.2",
     "python-dotenv>=1.2.4",
     "requests>=2.34.2",
+    "six>=1.17.0",
     "tqdm>=4.70.1",
 ]
 
@@ -29,6 +30,7 @@ module-name = "nlp4css_project"
 
 [dependency-groups]
 dev = [
+    "kaggle>=2.2.5",
     "ruff>=0.17.8",
 ]
 
